@@ -1,0 +1,39 @@
+# ── Generated session data (regenerate with build_session_csv.py) ──
+telemetry.csv
+telemetry_sample.csv
+lap_summary.csv
+race_control.csv
+circuit.csv
+weather.csv
+live_timing.txt
+live_timing*.txt
+*.csv
+
+# ── FastF1 cache ──
+.fastf1_cache/
+
+# ── Python virtual environments ──
+.venv/
+.venv312/
+venv/
+env/
+
+# ── Python bytecode ──
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ── Backups / dev artifacts ──
+*.orig-backup
+*.bak
+test_results.md
+*.log
+
+# ── Editor / OS cruft ──
+.DS_Store
+.idea/
+.vscode/
+
+# ── Agent / tooling state ──
+.claude/
+.sixth/
