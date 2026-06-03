@@ -3845,6 +3845,13 @@ def render_tyre_strategy_tab(track_csv, driver_colors):
         driver_order = sorted(lap_sum["Driver"].unique())
 
     fig = go.Figure()
+    # Always show the full tyre legend (not just compounds used this session)
+    for _cmp in ("SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"):
+        fig.add_trace(go.Bar(
+            x=[None], y=[None], orientation="h",
+            marker_color=TYRE_COLORS[_cmp],
+            name=_cmp, legendgroup=_cmp, showlegend=True, hoverinfo="skip",
+        ))
     for i, drv in enumerate(driver_order):
         d = lap_sum[lap_sum["Driver"] == drv].sort_values("LapNumber").copy()
         if d.empty:
@@ -3867,7 +3874,7 @@ def render_tyre_strategy_tab(track_csv, driver_colors):
                 marker_color=color,
                 name=compound,
                 legendgroup=compound,
-                showlegend=(i == 0),
+                showlegend=False,
                 hovertemplate=f"{drv} · {label}<extra></extra>",
                 text=label if (lap_end - lap_start) >= 2 else "",
                 textposition="inside",
