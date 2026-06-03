@@ -795,8 +795,19 @@ def load_replay_session(track_csv, sample_ms=200):
         for s in samples:
             s["lapStartT"] = lap_first_t.get(s.get("lap"), s["t"])
 
-    # ── Flag / Safety Car event timeline ────────────────────────────────────
+    # ── Race control timeline: flag/SC glow states + ALL events with detail ──
     flag_events = []
+    rc_events = []
+    # Map car number -> 3-letter code so race-control messages can name drivers
+    _num_to_code = {}
+    if "DriverNumber" in track.columns:
+        try:
+            _pairs = (track.dropna(subset=["DriverNumber", "Driver"])
+                           .drop_duplicates("DriverNumber")[["DriverNumber", "Driver"]])
+            for _n, _c in _pairs.values:
+                _num_to_code[str(int(float(_n)))] = str(_c)
+        except Exception:
+            _num_to_code = {}
     _rc_path = Path(track_csv).parent / "race_control.csv"
     if _rc_path.exists():
         try:
@@ -810,6 +821,19 @@ def load_replay_session(track_csv, sample_ms=200):
                 _status = str(_row.get("Status", "")).upper().strip() if pd.notna(_row.get("Status")) else ""
                 _msg = str(_row.get("Message", "")).strip() if pd.notna(_row.get("Message")) else ""
                 _msg_up = _msg.upper()
+                # resolve driver name from racing number
+                _drv = ""
+                _rn = _row.get("RacingNumber")
+                if pd.notna(_rn):
+                    try:
+                        _drv = _num_to_code.get(str(int(float(_rn))), "")
+                    except Exception:
+                        _drv = ""
+                try:
+                    _lap = int(_row.get("Lap")) if pd.notna(_row.get("Lap")) else None
+                except Exception:
+                    _lap = None
+                # Flag/SC state drives the persistent circuit glow
                 _state = None
                 if _cat == "SafetyCar":
                     if "DEPLOYED" in _status:
@@ -821,10 +845,18 @@ def load_replay_session(track_csv, sample_ms=200):
                         _state = "Red"
                     elif _flag in ("YELLOW", "DOUBLE YELLOW"):
                         _state = "Yellow"
-                    elif _flag in ("GREEN", "CLEAR", "CHEQUERED"):
+                    elif _flag in ("CHEQUERED",):
+                        _state = "Checkered"
+                    elif _flag in ("GREEN", "CLEAR"):
                         _state = "Clear"
                 if _state:
                     flag_events.append({"t": float(_t), "state": _state, "message": _msg[:80]})
+                # Every event (with detail + driver) feeds the race-control ticker
+                if _msg or _flag or _cat:
+                    rc_events.append({
+                        "t": float(_t), "cat": _cat, "flag": _flag,
+                        "status": _status, "msg": _msg[:150], "driver": _drv, "lap": _lap,
+                    })
         except Exception:
             pass
 
@@ -835,6 +867,7 @@ def load_replay_session(track_csv, sample_ms=200):
         "session_info": session_info,
         "classification": classification,
         "flag_events": sorted(flag_events, key=lambda e: e["t"]),
+        "rc_events": sorted(rc_events, key=lambda e: e["t"]),
     }
 
     return driver_samples, meta
@@ -2446,6 +2479,7 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
         "qualifying_phase": replay_meta.get("selected_part", "All"),
         "is_qualifying_session": str(session_info.get("SessionName", "")).lower() == "qualifying",
         "flag_events": replay_meta.get("flag_events", []),
+        "rc_events": replay_meta.get("rc_events", []),
     }
 
     html = f"""
@@ -2472,6 +2506,16 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
         @keyframes markerIn {{ 0%{{opacity:0;transform:scale(0)}} 60%{{transform:scale(1.15)}} 100%{{opacity:1;transform:scale(1)}} }}
         .pulse-ring.active {{ animation: pulseGold 1.5s ease-in-out infinite; stroke-opacity:.8; }}
         ::-webkit-scrollbar{{width:3px}} ::-webkit-scrollbar-track{{background:rgba(0,0,0,0.04)}} ::-webkit-scrollbar-thumb{{background:#e10600;border-radius:2px}}
+        @keyframes checkerSlide {{ from {{ background-position: 0 0, 11px 11px; }} to {{ background-position: 22px 0, 33px 11px; }} }}
+        @keyframes rcIn {{ 0%{{opacity:0;transform:translateY(-8px)}} 100%{{opacity:1;transform:translateY(0)}} }}
+        .checker-fill {{
+          background-image:
+            linear-gradient(45deg,#15151c 25%,transparent 25%,transparent 75%,#15151c 75%),
+            linear-gradient(45deg,#15151c 25%,#ffffff 25%,#ffffff 75%,#15151c 75%);
+          background-size:22px 22px; background-position:0 0,11px 11px;
+          background-color:#ffffff;
+          animation: checkerSlide 0.9s linear infinite;
+        }}
       </style>
       <div style="display:flex;align-items:center;justify-content:space-between;padding:0 20px;height:56px;
         background:linear-gradient(90deg,#FFFFFF 0%,#FFF8F8 60%,#FFFFFF 100%);
@@ -2535,6 +2579,25 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
       <div id="flag-banner" style="display:none;position:absolute;top:64px;left:0;right:0;z-index:20;
         padding:7px 20px;font-size:11px;font-weight:700;letter-spacing:0.2em;text-align:center;
         font-family:'Inter',sans-serif;backdrop-filter:blur(8px);"></div>
+      <div id="rc-banner" style="display:none;position:absolute;top:72px;left:50%;transform:translateX(-50%);
+        z-index:30;max-width:72%;min-width:280px;border-radius:9px;overflow:hidden;
+        background:rgba(255,255,255,0.97);backdrop-filter:blur(10px);
+        box-shadow:0 8px 30px rgba(0,0,0,0.16);border:1px solid rgba(0,0,0,0.06);
+        font-family:'Inter',sans-serif;animation:rcIn 0.25s ease both;display:none;">
+        <div style="display:flex;align-items:stretch;">
+          <div id="rc-bar" style="width:5px;flex-shrink:0;background:#e10600;"></div>
+          <div style="padding:8px 14px;display:flex;align-items:center;gap:10px;min-width:0;">
+            <span id="rc-icon" style="font-size:14px;flex-shrink:0;"></span>
+            <span id="rc-msg" style="font-size:11.5px;font-weight:600;color:#1a1a1a;
+              letter-spacing:0.01em;line-height:1.35;"></span>
+            <span id="rc-driver" style="display:none;flex-shrink:0;font-family:'Titillium Web',sans-serif;
+              font-weight:900;font-size:11px;color:#fff;background:#e10600;padding:2px 7px;
+              border-radius:4px;letter-spacing:0.04em;"></span>
+            <span id="rc-lap" style="flex-shrink:0;font-family:'JetBrains Mono',monospace;font-size:9px;
+              color:#9e9e9e;letter-spacing:0.06em;"></span>
+          </div>
+        </div>
+      </div>
       <div style="display:grid;grid-template-columns:1fr 300px;height:${{mapHeight}}px;">
         <div id="svg-wrap" style="overflow:hidden;position:relative;
           background:
@@ -2691,9 +2754,10 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
     }}
 
     // ── Flag / Safety Car logic ─────────────────────────────────────────────
-    const FLAG_TRACK_COLOR = {{ Clear:'#D0D0E0', Yellow:'#C8A000', Red:'#e10600', SafetyCar:'#CC6600', VSC:'#A08800', VSCEnding:'#887800', SCEnding:'#AA5500' }};
+    const FLAG_TRACK_COLOR = {{ Clear:'#D0D0E0', Yellow:'#C8A000', Red:'#e10600', SafetyCar:'#CC6600', VSC:'#A08800', VSCEnding:'#887800', SCEnding:'#AA5500', Checkered:'#1a1a1a' }};
     const FLAG_AMBIENT = {{
       Clear:    'radial-gradient(ellipse 80% 70% at 50% 50%, rgba(225,6,0,0.05) 0%, rgba(225,6,0,0.01) 55%, transparent 75%)',
+      Checkered:'radial-gradient(ellipse 92% 82% at 50% 50%, rgba(20,20,28,0.02) 0%, rgba(20,20,28,0.07) 55%, rgba(20,20,28,0.16) 100%)',
       Yellow:   'radial-gradient(ellipse 85% 75% at 50% 50%, rgba(255,215,0,0.18) 0%, rgba(255,160,0,0.07) 45%, transparent 72%)',
       Red:      'radial-gradient(ellipse 90% 80% at 50% 50%, rgba(225,6,0,0.22) 0%, rgba(180,0,20,0.10) 45%, transparent 70%)',
       SafetyCar:'radial-gradient(ellipse 82% 72% at 50% 50%, rgba(255,140,0,0.18) 0%, rgba(220,100,0,0.07) 50%, transparent 74%)',
@@ -2734,21 +2798,67 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
     function applyFlagState(state) {{
       if (state === _lastFlagState) return;
       _lastFlagState = state;
-      const trackColor = FLAG_TRACK_COLOR[state] || '#D0D0E0';
-      trackPath.setAttribute('stroke', trackColor);
-      // Ambient glow: breathe the flag colour into the map background
+      // Glow the circuit (track line + ambient) per flag — banner detail is
+      // owned by the race-control ticker (renderRcBanner).
+      trackPath.setAttribute('stroke', FLAG_TRACK_COLOR[state] || '#D0D0E0');
       svgWrap.style.background = FLAG_AMBIENT[state] || FLAG_AMBIENT.Clear;
-      const label = FLAG_BANNER_LABEL[state];
-      if (label) {{
-        const textColor = FLAG_TEXT_COLOR[state] || '#6B6B78';
-        flagBannerEl.textContent = label;
-        flagBannerEl.style.display = 'block';
-        flagBannerEl.style.background = FLAG_BANNER_BG[state] || 'rgba(255,255,255,0.08)';
-        flagBannerEl.style.borderColor = textColor;
-        flagBannerEl.style.color = textColor;
+    }}
+
+    // ── Race control ticker: every event with detail + driver name ───────────
+    const _rcEvents = (payload.rc_events || []).slice().sort((a, b) => a.t - b.t);
+    let _rcLastKey = '';
+    function rcStyle(ev) {{
+      const flag = (ev.flag || '').toUpperCase();
+      const cat  = (ev.cat || '');
+      const msg  = (ev.msg || '').toUpperCase();
+      if (flag === 'CHEQUERED') return {{ color:'#1a1a1a', icon:'🏁' }};
+      if (flag === 'RED')       return {{ color:'#e10600', icon:'■' }};
+      if (flag === 'YELLOW' || flag === 'DOUBLE YELLOW') return {{ color:'#C8A000', icon:'▲' }};
+      if (flag === 'GREEN' || flag === 'CLEAR') return {{ color:'#1A8A2A', icon:'●' }};
+      if (flag === 'BLUE')      return {{ color:'#0067ff', icon:'◆' }};
+      if (cat === 'SafetyCar')  return {{ color:'#E07000', icon:'▶' }};
+      if (msg.includes('PENALTY') || msg.includes('INVESTIGAT') || msg.includes('DELETED') || msg.includes('NOTED') || msg.includes('WARNING')) return {{ color:'#e10600', icon:'⚠' }};
+      if (msg.includes('DRS'))  return {{ color:'#0067ff', icon:'◇' }};
+      return {{ color:'#9e9e9e', icon:'•' }};
+    }}
+    function renderRcBanner(t, raceOver, leader) {{
+      const banner = document.getElementById('rc-banner');
+      if (!banner) return;
+      let ev = null;
+      if (raceOver) {{
+        ev = {{ t:'F', cat:'Flag', flag:'CHEQUERED', status:'', msg:'CHEQUERED FLAG',
+                driver:(leader && leader.driver) || '', lap: payload.total_laps || null }};
       }} else {{
-        flagBannerEl.style.display = 'none';
+        const WIN = 8;  // sim-seconds an event stays on screen
+        for (let i = _rcEvents.length - 1; i >= 0; i--) {{
+          const e = _rcEvents[i];
+          if (e.t <= t) {{ if ((t - e.t) <= WIN) ev = e; break; }}
+        }}
       }}
+      if (!ev) {{ banner.style.display = 'none'; _rcLastKey = ''; return; }}
+      const key = ev.t + '|' + (ev.msg || '');
+      if (key === _rcLastKey) return;
+      _rcLastKey = key;
+      const s = rcStyle(ev);
+      const barEl = document.getElementById('rc-bar');
+      const iconEl = document.getElementById('rc-icon');
+      const drvEl = document.getElementById('rc-driver');
+      const lapEl = document.getElementById('rc-lap');
+      barEl.className = (ev.flag || '').toUpperCase() === 'CHEQUERED' ? 'checker-fill' : '';
+      barEl.style.background = (ev.flag || '').toUpperCase() === 'CHEQUERED' ? '' : s.color;
+      iconEl.textContent = s.icon;
+      iconEl.style.color = s.color;
+      document.getElementById('rc-msg').textContent = ev.msg || '';
+      if (ev.driver) {{
+        drvEl.textContent = ev.driver;
+        drvEl.style.display = 'inline-block';
+        drvEl.style.background = s.color;
+        drvEl.style.color = (s.color === '#C8A000') ? '#1a1a1a' : '#ffffff';
+      }} else {{ drvEl.style.display = 'none'; }}
+      lapEl.textContent = ev.lap ? ('L' + ev.lap) : '';
+      banner.style.display = 'block';
+      banner.style.animation = 'none'; void banner.offsetWidth;
+      banner.style.animation = 'rcIn 0.25s ease both';
     }}
 
     const svgNS = "http://www.w3.org/2000/svg";
@@ -2981,7 +3091,8 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
       const pct = payload.duration_seconds > 0 ? (simTime / payload.duration_seconds) * 100 : 0;
       const pb = document.getElementById('progress-bar');
       if (pb) pb.style.width = pct.toFixed(2) + '%';
-      applyFlagState(getCurrentFlagState(simTime));
+      const _raceOver = payload.duration_seconds > 0 && simTime >= payload.duration_seconds;
+      applyFlagState(_raceOver ? 'Checkered' : getCurrentFlagState(simTime));
 
       const current = [];
       nodes.forEach(node => {{
@@ -3066,7 +3177,10 @@ def render_replay_player(reference_track, replay_samples, replay_meta, playback_
         if (lapTotEl) lapTotEl.textContent = tot > 0 ? ('/ ' + tot) : '';
       }}
 
-      if (simTime >= payload.duration_seconds) {{
+      // Race-control ticker (all events, with detail + driver) + checkered flag
+      renderRcBanner(simTime, _raceOver, current[0]);
+
+      if (_raceOver) {{
         isRunning = false;
         updateReplayBtn();
       }}
@@ -3845,10 +3959,13 @@ def render_tyre_strategy_tab(track_csv, driver_colors):
         driver_order = sorted(lap_sum["Driver"].unique())
 
     fig = go.Figure()
-    # Always show the full tyre legend (not just compounds used this session)
+    # Always show the full tyre legend (not just compounds used this session).
+    # Anchor the legend-only traces to a real driver category with no bar (x=None)
+    # so they don't disturb the categorical y-axis or the stint bars.
+    _legend_anchor = driver_order[0] if driver_order else 0
     for _cmp in ("SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"):
         fig.add_trace(go.Bar(
-            x=[None], y=[None], orientation="h",
+            x=[None], y=[_legend_anchor], orientation="h",
             marker_color=TYRE_COLORS[_cmp],
             name=_cmp, legendgroup=_cmp, showlegend=True, hoverinfo="skip",
         ))
